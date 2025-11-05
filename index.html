@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Cattle Medicine Record (PWA)</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0ea5a4"/>
+  <style>
+    /* Minimal styling to keep the app usable without Tailwind */
+    :root{--bg:#f7fafc;--card:#fff;--muted:#6b7280;--accent:#0ea5a4}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;margin:0;background:var(--bg);color:#111}
+    .container{max-width:980px;margin:0 auto;padding:14px}
+    header h1{font-size:20px;margin:0}
+    .card{background:var(--card);padding:12px;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.08)}
+    .grid{display:grid;gap:8px}
+    .grid-2{grid-template-columns:1fr 1fr}
+    label{font-size:13px}
+    input,textarea,select{width:100%;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px}
+    button{padding:8px 12px;border-radius:6px;border:1px solid #ccc;background:white}
+    .btn-primary{background:var(--accent);border-color:var(--accent);color:white}
+    .record{border:1px solid #e6e6e6;padding:10px;border-radius:6px;background:white}
+    .muted{color:var(--muted);font-size:13px}
+    .small{font-size:13px}
+    .danger{color:#b91c1c}
+    .ok{color:#047857}
+    .flex{display:flex;gap:8px;align-items:center}
+    .right{margin-left:auto}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="mb-3">
+      <h1>Cattle Medicine Record (PWA)</h1>
+      <p class="muted">Local-first medicine records for cattle. Works offline once installed.</p>
+    </header>
+
+    <main id="app"></main>
+
+    <footer class="muted small" style="margin-top:12px">
+      Keep backups and export records. Retain records for at least 5 years to meet VMR/DAERA guidance.
+    </footer>
+  </div>
+
+  <!-- React + Babel from CDN (runs in the browser). For production, build with a bundler. -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+  const { useState, useEffect, useRef } = React;
+
+  function uid(){ return 'r_'+Math.random().toString(36).slice(2,9); }
+  const LS_KEY = 'cattle_medicine_records_v1';
+
+  function App(){
+    const emptyForm = {
+      id:null, productName:'', batchNumber:'', datePurchased:'', dateAdministered:'',
+      animalId:'', group:'', quantity:'', withdrawalDays:'', supplier:'', vetName:'',
+      disposal:'', notes:'', createdAt:new Date().toISOString()
+    };
+    const [records, setRecords] = useState(() => {
+      try { const raw = localStorage.getItem(LS_KEY); return raw?JSON.parse(raw):[]; } catch(e){return[];}
+    });
+    const [form, setForm] = useState(emptyForm);
+    const [editing, setEditing] = useState(false);
+    const [filterQ, setFilterQ] = useState('');
+    const [showWithin, setShowWithin] = useState(false);
+    const fileRef = useRef();
+
+    useEffect(()=>{ localStorage.setItem(LS_KEY, JSON.stringify(records)); }, [records]);
+
+    function daysBetween(a,b){ const ms=24*60*60*1000; return Math.round((new Date(b)-new Date(a))/ms); }
+    function withdrawalEnd(r){ if(!r.dateAdministered||!r.withdrawalDays) return null; const d=new Date(r.dateAdministered); d.setDate(d.getDate()+Number(r.withdrawalDays)); return d.toISOString().slice(0,10); }
+    function withinWithdrawal(r){ const end = withdrawalEnd(r); if(!end) return false; const today=new Date().toISOString().slice(0,10); return today <= end; }
+    function daysLeft(r){ const end = withdrawalEnd(r); if(!end) return null; return daysBetween(new Date().toISOString().slice(0,10), end); }
+
+    function handleSubmit(e){
+      e.preventDefault();
+      const required = ['productName','batchNumber','dateAdministered','animalId','quantity','withdrawalDays'];
+      for(const k of required) if(!form[k]) return alert('Please fill required field: '+k);
+      if(editing){ setRecords(r=>r.map(x=>x.id===form.id?{...form}:x)); setEditing(false); }
+      else { const rec={...form, id:uid(), createdAt:new Date().toISOString()}; setRecords(r=>[rec,...r]); }
+      setForm(emptyForm);
+    }
+
+    function editRec(r){ setForm(r); setEditing(true); window.scrollTo({top:0,behavior:'smooth'}); }
+    function delRec(id){ if(!confirm('Delete this record?')) return; setRecords(r=>r.filter(x=>x.id!==id)); }
+    function exportCSV(){
+      if(!records.length) return alert('No records to export');
+      const keys=['id','productName','batchNumber','datePurchased','dateAdministered','animalId','group','quantity','withdrawalDays','withdrawalEnd','supplier','vetName','disposal','notes','createdAt'];
+      const lines=[keys.join(',')];
+      for(const r of records){
+        const row = keys.map(k=>{
+          if(k==='withdrawalEnd') return withdrawalEnd(r)||'';
+          const v = r[k]??''; return '"'+String(v).replace(/"/g,'""')+'"';
+        });
+        lines.push(row.join(','));
+      }
+      const blob = new Blob([lines.join('\\n')], {type:'text/csv'}); const url=URL.createObjectURL(blob);
+      const a=document.createElement('a'); a.href=url; a.download='cattle_medicine_records.csv'; a.click(); URL.revokeObjectURL(url);
+    }
+    function backupJSON(){ const blob=new Blob([JSON.stringify(records,null,2)],{type:'application/json'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='cattle_medicine_backup.json'; a.click(); URL.revokeObjectURL(url); }
+    function restoreJSON(file){ const reader=new FileReader(); reader.onload=(e)=>{ try{ const data=JSON.parse(e.target.result); if(!Array.isArray(data)) throw new Error('Invalid backup file'); setRecords(data.concat(records)); alert('Restore complete'); }catch(err){ alert('Failed to restore: '+err.message); } }; reader.readAsText(file); }
+
+    function printRecords(){ const w=window.open('','_blank'); const html = `
+      <html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Records</title><style>body{font-family:Arial;padding:12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:6px}</style></head><body><h1>Cattle Medicine Records</h1><table><thead><tr><th>Date</th><th>Product</th><th>Batch</th><th>Animal</th><th>Qty</th><th>Withdraw end</th></tr></thead><tbody>${records.map(r=>`<tr><td>${r.dateAdministered||''}</td><td>${r.productName}</td><td>${r.batchNumber}</td><td>${r.animalId}</td><td>${r.quantity}</td><td>${withdrawalEnd(r)||''}</td></tr>`).join('')}</tbody></table><p>Exported at ${new Date().toLocaleString()}</p></body></html>`; w.document.write(html); w.document.close(); }
+
+    function purge5yrs(){ if(!confirm('Remove records older than 5 years? This deletes them.')) return; const cutoff=new Date(); cutoff.setFullYear(cutoff.getFullYear()-5); setRecords(r=>r.filter(rec=>new Date(rec.createdAt) >= cutoff)); }
+
+    const filtered = records.filter(r=>{
+      if(filterQ){
+        const q=filterQ.toLowerCase();
+        if(!(r.productName.toLowerCase().includes(q) || (r.animalId||'').toLowerCase().includes(q) || (r.batchNumber||'').toLowerCase().includes(q))) return false;
+      }
+      if(showWithin) return withinWithdrawal(r);
+      return true;
+    });
+
+    return (<div>
+      <form onSubmit={handleSubmit} className="card" style={{marginBottom:10}}>
+        <div className="grid grid-2">
+          <label>Product name*<input value={form.productName} onChange={e=>setForm({...form,productName:e.target.value})} /></label>
+          <label>Batch number*<input value={form.batchNumber} onChange={e=>setForm({...form,batchNumber:e.target.value})} /></label>
+          <label>Date purchased<input type="date" value={form.datePurchased} onChange={e=>setForm({...form,datePurchased:e.target.value})} /></label>
+          <label>Date administered*<input type="date" value={form.dateAdministered} onChange={e=>setForm({...form,dateAdministered:e.target.value})} /></label>
+          <label>Animal ID(s)*<input placeholder="EID / tag / group" value={form.animalId} onChange={e=>setForm({...form,animalId:e.target.value})} /></label>
+          <label>Group<input value={form.group} onChange={e=>setForm({...form,group:e.target.value})} /></label>
+          <label>Quantity*<input value={form.quantity} onChange={e=>setForm({...form,quantity:e.target.value})} /></label>
+          <label>Withdrawal days*<input type="number" min="0" value={form.withdrawalDays} onChange={e=>setForm({...form,withdrawalDays:e.target.value})} /></label>
+          <label>Supplier<input value={form.supplier} onChange={e=>setForm({...form,supplier:e.target.value})} /></label>
+          <label>Vet name<input value={form.vetName} onChange={e=>setForm({...form,vetName:e.target.value})} /></label>
+          <label>Disposal<input value={form.disposal} onChange={e=>setForm({...form,disposal:e.target.value})} /></label>
+          <label style={{gridColumn:'1 / -1'}}>Notes<textarea value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})} /></label>
+        </div>
+        <div className="flex" style={{marginTop:8}}>
+          <button className="btn-primary" type="submit">{editing?'Save':'Add record'}</button>
+          <button type="button" onClick={()=>{setForm(emptyForm); setEditing(false);}}>Reset</button>
+          <button type="button" onClick={()=>{navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(form)); alert('Form copied to clipboard')}}>Copy JSON</button>
+        </div>
+      </form>
+
+      <div className="card" style={{marginBottom:10}}>
+        <div className="flex" style={{marginBottom:8}}>
+          <input placeholder="Search product, batch or animal" value={filterQ} onChange={e=>setFilterQ(e.target.value)} />
+          <label style={{display:'flex',alignItems:'center',marginLeft:8}}><input type="checkbox" checked={showWithin} onChange={e=>setShowWithin(e.target.checked)} />Show within withdrawal</label>
+          <div className="right">
+            <button onClick={exportCSV}>Export CSV</button>
+            <button onClick={backupJSON}>Backup JSON</button>
+            <button onClick={()=>fileRef.current.click()}>Restore JSON</button>
+            <button onClick={printRecords}>Print / Save as PDF</button>
+            <button onClick={purge5yrs}>Purge >5yrs</button>
+          </div>
+        </div>
+        <input ref={fileRef} type="file" accept="application/json" style={{display:'none'}} onChange={e=>{ if(e.target.files && e.target.files[0]) restoreJSON(e.target.files[0]); e.target.value=''; }} />
+        <div>
+          <h3 className="small">Records ({filtered.length})</h3>
+          <div style={{display:'grid',gap:8,marginTop:6}}>
+            {filtered.map(r=>(
+              <div key={r.id} className="record">
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'start'}}>
+                  <div>
+                    <div className="small muted">Administered: {r.dateAdministered} • Purchased: {r.datePurchased||'—'}</div>
+                    <div style={{fontWeight:600}}>{r.productName} <span className="muted" style={{fontSize:12}}>(Batch {r.batchNumber})</span></div>
+                    <div className="small">Animal: {r.animalId} {r.group?`• Group: ${r.group}`:''}</div>
+                    <div className="small">Qty: {r.quantity} • Withdrawal end: {withdrawalEnd(r)||'—'}</div>
+                  </div>
+                  <div style={{textAlign:'right'}}>
+                    {withinWithdrawal(r)?(<div className="danger small">IN WITHDRAWAL ({daysLeft(r)} days left)</div>):(<div className="ok small">Safe (withdrawal passed)</div>)}
+                    <div style={{marginTop:8}}>
+                      <button onClick={()=>editRec(r)}>Edit</button>
+                      <button onClick={()=>delRec(r.id)}>Delete</button>
+                    </div>
+                  </div>
+                </div>
+                {r.notes && <div className="muted small" style={{marginTop:6}}>Notes: {r.notes}</div>}
+                {(r.supplier||r.vetName||r.disposal) && <div className="muted small" style={{marginTop:6}}>Supplier: {r.supplier||'—'} • Vet: {r.vetName||'—'} • Disposal: {r.disposal||'—'}</div>}
+              </div>
+            ))}
+            {filtered.length===0 && <div className="muted small">No matching records</div>}
+          </div>
+        </div>
+      </div>
+    </div>);
+  }
+
+  ReactDOM.createRoot(document.getElementById('app')).render(<App />);
+  </script>
+
+  <script>
+    // register service worker
+    if('serviceWorker' in navigator){
+      window.addEventListener('load', function(){
+        navigator.serviceWorker.register('/sw.js').then(function(reg){
+          console.log('SW registered', reg.scope);
+        }).catch(function(err){ console.log('SW register failed', err); });
+      });
+    }
+  </script>
+</body>
+</html>
